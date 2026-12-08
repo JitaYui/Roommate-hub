@@ -61,10 +61,13 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
-        <label class="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+        <div class="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
           <span>目前身分</span>
-          <select id="active-user-select" class="bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-[var(--primary)]" onchange="setActiveUser(this.value)"></select>
-        </label>
+          <button id="active-user-btn" onclick="openIdentityModal(true)" class="inline-flex items-center gap-1.5 bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] text-xs rounded-lg px-2.5 py-1.5 hover:border-[var(--primary)] transition">
+            <span id="active-user-badge" class="inline-flex items-center gap-1.5"></span>
+            <span class="text-[var(--muted-foreground)] text-[10px]">切換</span>
+          </button>
+        </div>
         <button id="btn-cloud-sync" onclick="openFirebaseModal()" class="hidden items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--content)] transition">
           ☁️ 雲端同步
         </button>
@@ -126,6 +129,7 @@
     const FB_CFG_KEY = 'roommate_hub_fb_cfg_v1';
     const FB_ROOM_KEY = 'roommate_hub_fb_room_v1';
     const ACTIVE_USER_KEY = 'roommate_hub_active_user_v1';
+    const VERIFIED_PINS_KEY = 'roommate_hub_verified_pins_v1';
 
     const AVATAR_COLORS = [
       '#2563eb', '#059669', '#d97706', '#dc2626', '#0891b2', '#db2777', '#4f46e5'
@@ -245,6 +249,8 @@
     let choreFilter = 'all';
     let billFilter = 'unsettled';
     let noteTagFilter = 'all';
+    let modalLocked = false;
+    let identityModalStep = null;
 
     // =========================================================
     // 2. Firebase Firestore Real-time Sync Engine
@@ -356,6 +362,7 @@
                 syncStatus = 'synced';
                 syncErrorMsg = '';
                 renderAll();
+                ensureIdentityVerified(true);
               }
             } else {
               // First time creating this room in Firestore: upload current local state
@@ -498,14 +505,18 @@
     // Rendering
     // =========================================================
     function renderHeader() {
-      const sel = document.getElementById('active-user-select');
       if (!state.roommates.some(r => r.id === activeUserId)) {
         activeUserId = state.roommates[0]?.id || '';
-        localStorage.setItem(ACTIVE_USER_KEY, activeUserId);
       }
-      sel.innerHTML = state.roommates.map(r =>
-        `<option value="${esc(r.id)}" ${r.id === activeUserId ? 'selected' : ''}>${esc(r.name)}</option>`
-      ).join('');
+      const badge = document.getElementById('active-user-badge');
+      const rm = state.roommates.find(r => r.id === activeUserId);
+      if (badge) {
+        if (rm && isRoommateVerified(rm)) {
+          badge.innerHTML = `${avatarBadge(rm, 'xs')}<span class="font-medium">${esc(rm.name)}</span>`;
+        } else {
+          badge.innerHTML = `<span class="text-[var(--warning)] font-medium">🔒 請選擇身分</span>`;
+        }
+      }
       updateSyncBadge();
     }
 
@@ -845,12 +856,302 @@
     // =========================================================
     // Modal Helpers
     // =========================================================
-    function openModal(html) {
+    function openModal(html, locked = false) {
+      modalLocked = locked;
       document.getElementById('modal-panel').innerHTML = html;
       document.getElementById('modal-backdrop').classList.remove('hidden');
     }
-    function closeModal() {
+    function closeModal(force = false) {
+      if (modalLocked && !force) return;
+      modalLocked = false;
+      identityModalStep = null;
       document.getElementById('modal-backdrop').classList.add('hidden');
+    }
+
+    // =========================================================
+    // Per-Roommate PIN Identity Protection
+    // =========================================================
+    function getVerifiedPins() {
+      try {
+        return JSON.parse(localStorage.getItem(VERIFIED_PINS_KEY) || '{}') || {};
+      } catch {
+        return {};
+      }
+    }
+
+    function saveVerifiedPin(rmId, pinHash) {
+      const map = getVerifiedPins();
+      map[rmId] = pinHash;
+      localStorage.setItem(VERIFIED_PINS_KEY, JSON.stringify(map));
+    }
+
+    function clearVerifiedPin(rmId) {
+      const map = getVerifiedPins();
+      delete map[rmId];
+      localStorage.setItem(VERIFIED_PINS_KEY, JSON.stringify(map));
+    }
+
+    async function hashPin(rmId, pin) {
+      const text = `${rmId}:${pin}`;
+      if (window.crypto && window.crypto.subtle) {
+        const data = new TextEncoder().encode(text);
+        const buf = await crypto.subtle.digest('SHA-256', data);
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+      // Fallback for non-HTTPS file:// local preview
+      let h1 = 0xdeadbeef ^ text.length;
+      let h2 = 0x41c6ce57 ^ text.length;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+    }
+
+    function isRoommateVerified(rm) {
+      if (!rm || !rm.pinHash) return false;
+      const map = getVerifiedPins();
+      return map[rm.id] === rm.pinHash;
+    }
+
+    function ensureIdentityVerified(fromSnapshot = false) {
+      const storedId = localStorage.getItem(ACTIVE_USER_KEY);
+      const rm = state.roommates.find(r => r.id === (storedId || activeUserId));
+      if (rm && isRoommateVerified(rm)) {
+        if (activeUserId !== rm.id) {
+          activeUserId = rm.id;
+          renderHeader();
+        }
+        return true;
+      }
+      // If user is already on the identity selection screen and Firestore just synced, refresh the list
+      if (fromSnapshot && identityModalStep === 'select') {
+        openIdentityModal(false);
+        return false;
+      }
+      if (!identityModalStep) {
+        openIdentityModal(false);
+      }
+      return false;
+    }
+
+    function openIdentityModal(canCancel = false) {
+      identityModalStep = 'select';
+      const currentRm = state.roommates.find(r => r.id === activeUserId);
+      const isCurrentlyVerified = currentRm && isRoommateVerified(currentRm);
+      const allowClose = canCancel && isCurrentlyVerified;
+
+      openModal(`
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="text-base font-semibold">${allowClose ? '切換住戶身分' : '請選擇您的住戶身分'}</h3>
+            <p class="text-[11px] text-[var(--muted-foreground)] mt-0.5">每位住戶僅能使用自己的身分操作；首次使用請設定 4～6 位數 PIN 碼。</p>
+          </div>
+          ${allowClose ? `<button onclick="closeModal(true)" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]">關閉</button>` : ''}
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          ${state.roommates.map(r => {
+            const hasPin = Boolean(r.pinHash);
+            const verified = isRoommateVerified(r);
+            const isCurrent = r.id === activeUserId && verified;
+            return `
+              <button onclick="selectIdentityRoommate('${esc(r.id)}', ${allowClose})" class="flex items-center justify-between p-3 rounded-xl border ${isCurrent ? 'border-[var(--primary)] bg-blue-500/5' : 'border-[var(--border)] bg-[var(--background)]'} hover:border-[var(--primary)] transition text-left">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  ${avatarBadge(r, 'sm')}
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium truncate">${esc(r.name)}</div>
+                    <div class="text-[11px] ${hasPin ? 'text-[var(--muted-foreground)]' : 'text-[var(--primary)]'}">
+                      ${verified ? '✅ 已驗證本機' : (hasPin ? '🔒 需輸入 PIN 碼' : '🆕 首次設定 PIN 碼')}
+                    </div>
+                  </div>
+                </div>
+                <span class="text-xs text-[var(--muted-foreground)]">→</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `, !allowClose);
+    }
+
+    function selectIdentityRoommate(rmId, allowClose = false) {
+      const rm = state.roommates.find(r => r.id === rmId);
+      if (!rm) return;
+
+      // If this browser already verified this exact PIN hash, switch directly
+      if (isRoommateVerified(rm)) {
+        activeUserId = rm.id;
+        localStorage.setItem(ACTIVE_USER_KEY, rm.id);
+        closeModal(true);
+        renderAll();
+        showToast(`已切換為「${rm.name}」`);
+        return;
+      }
+
+      const isFirstTime = !rm.pinHash;
+      identityModalStep = { mode: isFirstTime ? 'set' : 'verify', rmId: rm.id };
+
+      openModal(`
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            ${avatarBadge(rm, 'sm')}
+            <h3 class="text-base font-semibold">${isFirstTime ? `為「${esc(rm.name)}」設定 PIN 碼` : `驗證「${esc(rm.name)}」的身分`}</h3>
+          </div>
+          <button onclick="openIdentityModal(${allowClose})" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]">返回</button>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)]">
+          ${isFirstTime
+            ? '這是您第一次使用此身分，請設定一組 4～6 位數字的個人 PIN 碼，之後切換或在新裝置登入時需輸入此密碼。'
+            : '請輸入您設定的 4～6 位數字 PIN 碼以解鎖此身分。'}
+        </p>
+        <form onsubmit="submitPinAuth(event, '${esc(rm.id)}', ${isFirstTime})" class="space-y-3 text-xs">
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">${isFirstTime ? '設定 PIN 碼（4～6 位數字）' : '輸入 PIN 碼'}</label>
+            <input id="pin-input-1" type="password" inputmode="numeric" pattern="\\d{4,6}" maxlength="6" required autofocus autocomplete="off" placeholder="例如：1234" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-base tracking-widest text-center font-mono" />
+          </div>
+          ${isFirstTime ? `
+            <div>
+              <label class="block text-[var(--muted-foreground)] mb-1">再次輸入 PIN 碼確認</label>
+              <input id="pin-input-2" type="password" inputmode="numeric" pattern="\\d{4,6}" maxlength="6" required autocomplete="off" placeholder="再次輸入" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-base tracking-widest text-center font-mono" />
+            </div>
+          ` : ''}
+          <p id="pin-error-msg" class="hidden text-[var(--error)] text-xs"></p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="openIdentityModal(${allowClose})" class="px-3 py-2 rounded-lg border border-[var(--border)]">返回選擇</button>
+            <button type="submit" class="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">
+              ${isFirstTime ? '設定並登入' : '解鎖身分'}
+            </button>
+          </div>
+        </form>
+      `, !allowClose);
+      setTimeout(() => document.getElementById('pin-input-1')?.focus(), 50);
+    }
+
+    async function submitPinAuth(e, rmId, isFirstTime) {
+      e.preventDefault();
+      const errEl = document.getElementById('pin-error-msg');
+      const showErr = (msg) => {
+        if (!errEl) return;
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      };
+
+      const pin1 = (document.getElementById('pin-input-1')?.value || '').trim();
+      if (!/^\d{4,6}$/.test(pin1)) {
+        showErr('PIN 碼需為 4～6 位純數字。');
+        return;
+      }
+
+      const rm = state.roommates.find(r => r.id === rmId);
+      if (!rm) return;
+
+      if (isFirstTime) {
+        const pin2 = (document.getElementById('pin-input-2')?.value || '').trim();
+        if (pin1 !== pin2) {
+          showErr('兩次輸入的 PIN 碼不一致，請重新確認。');
+          return;
+        }
+        const hashed = await hashPin(rm.id, pin1);
+        rm.pinHash = hashed;
+        saveVerifiedPin(rm.id, hashed);
+        activeUserId = rm.id;
+        localStorage.setItem(ACTIVE_USER_KEY, rm.id);
+        saveState();
+        closeModal(true);
+        renderAll();
+        showToast(`已為「${rm.name}」設定 PIN 碼並登入`);
+      } else {
+        const hashed = await hashPin(rm.id, pin1);
+        if (hashed !== rm.pinHash) {
+          showErr('PIN 碼錯誤，請再試一次。');
+          const inp = document.getElementById('pin-input-1');
+          if (inp) { inp.value = ''; inp.focus(); }
+          return;
+        }
+        saveVerifiedPin(rm.id, rm.pinHash);
+        activeUserId = rm.id;
+        localStorage.setItem(ACTIVE_USER_KEY, rm.id);
+        closeModal(true);
+        renderAll();
+        showToast(`歡迎回來，「${rm.name}」！`);
+      }
+    }
+
+    function openChangePinModal(rmId) {
+      const rm = state.roommates.find(r => r.id === rmId);
+      if (!rm) return;
+      openModal(`
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-semibold">修改「${esc(rm.name)}」的 PIN 碼</h3>
+          <button onclick="openSettingsModal()" class="text-xs text-[var(--muted-foreground)]">返回</button>
+        </div>
+        <form onsubmit="submitChangePin(event, '${esc(rm.id)}')" class="space-y-3 text-xs">
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">目前 PIN 碼</label>
+            <input id="chg-pin-old" type="password" inputmode="numeric" pattern="\\d{4,6}" maxlength="6" required autofocus autocomplete="off" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm tracking-widest font-mono" />
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">新 PIN 碼（4～6 位數字）</label>
+            <input id="chg-pin-new1" type="password" inputmode="numeric" pattern="\\d{4,6}" maxlength="6" required autocomplete="off" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm tracking-widest font-mono" />
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">確認新 PIN 碼</label>
+            <input id="chg-pin-new2" type="password" inputmode="numeric" pattern="\\d{4,6}" maxlength="6" required autocomplete="off" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm tracking-widest font-mono" />
+          </div>
+          <p id="chg-pin-err" class="hidden text-[var(--error)] text-xs"></p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="openSettingsModal()" class="px-3 py-2 rounded-lg border border-[var(--border)]">取消</button>
+            <button type="submit" class="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">儲存新 PIN 碼</button>
+          </div>
+        </form>
+      `);
+    }
+
+    async function submitChangePin(e, rmId) {
+      e.preventDefault();
+      const errEl = document.getElementById('chg-pin-err');
+      const showErr = (msg) => { errEl.textContent = msg; errEl.classList.remove('hidden'); };
+
+      const rm = state.roommates.find(r => r.id === rmId);
+      if (!rm) return;
+      const oldPin = (document.getElementById('chg-pin-old')?.value || '').trim();
+      const new1 = (document.getElementById('chg-pin-new1')?.value || '').trim();
+      const new2 = (document.getElementById('chg-pin-new2')?.value || '').trim();
+
+      if (rm.pinHash && (await hashPin(rm.id, oldPin)) !== rm.pinHash) {
+        showErr('目前的 PIN 碼不正確。');
+        return;
+      }
+      if (!/^\d{4,6}$/.test(new1)) {
+        showErr('新 PIN 碼需為 4～6 位純數字。');
+        return;
+      }
+      if (new1 !== new2) {
+        showErr('兩次輸入的新 PIN 碼不一致。');
+        return;
+      }
+
+      const hashed = await hashPin(rm.id, new1);
+      rm.pinHash = hashed;
+      saveVerifiedPin(rm.id, hashed);
+      saveState();
+      openSettingsModal();
+      showToast('已更新您的 PIN 碼');
+    }
+
+    function adminResetPin(rmId) {
+      if (!isAdmin) return;
+      const rm = state.roommates.find(r => r.id === rmId);
+      if (!rm) return;
+      if (!confirm(`確定要清除「${rm.name}」的 PIN 碼嗎？清除後該住戶下次登入時需重新設定 PIN 碼。`)) return;
+      delete rm.pinHash;
+      clearVerifiedPin(rm.id);
+      saveState();
+      openSettingsModal();
+      renderAll();
+      showToast(`已重設「${rm.name}」的 PIN 碼`);
     }
 
     // =========================================================
@@ -1802,11 +2103,16 @@
             <div class="space-y-1.5">
               ${state.roommates.map(r => `
                 <div class="flex items-center justify-between p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
-                  <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
                     ${avatarBadge(r, 'xs')}
-                    <span class="font-medium">${esc(r.name)}</span>
+                    <span class="font-medium truncate">${esc(r.name)}</span>
+                    <span class="text-[10px] px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)] shrink-0">
+                      ${r.pinHash ? '🔒 已設 PIN' : '未設 PIN'}
+                    </span>
                   </div>
-                  <div class="flex items-center gap-3">
+                  <div class="flex items-center gap-2.5 shrink-0">
+                    ${r.id === activeUserId && r.pinHash ? `<button onclick="openChangePinModal('${esc(r.id)}')" class="text-[var(--primary)] hover:underline">改 PIN</button>` : ''}
+                    ${isAdmin && r.pinHash ? `<button onclick="adminResetPin('${esc(r.id)}')" class="text-[var(--warning)] hover:underline">重設 PIN</button>` : ''}
                     <button onclick="renameRoommate('${esc(r.id)}')" class="text-[var(--primary)] hover:underline">改名</button>
                     ${state.roommates.length > 1
                       ? `<button onclick="removeRoommate('${esc(r.id)}')" class="text-[var(--error)] hover:underline">移除</button>`
@@ -1869,13 +2175,16 @@
     function removeRoommate(id) {
       if (state.roommates.length <= 1) return;
       state.roommates = state.roommates.filter(r => r.id !== id);
-      if (activeUserId === id) {
+      clearVerifiedPin(id);
+      const removedActive = (activeUserId === id);
+      if (removedActive) {
         activeUserId = state.roommates[0].id;
         localStorage.setItem(ACTIVE_USER_KEY, activeUserId);
       }
       saveState();
       openSettingsModal();
       renderAll();
+      if (removedActive) ensureIdentityVerified();
       showToast('已移除住戶');
     }
 
@@ -1902,6 +2211,7 @@
           saveState();
           closeModal();
           renderAll();
+          ensureIdentityVerified();
           showToast('已成功匯入資料');
         } catch {
           alert('JSON 格式不正確，請確認檔案來源。');
@@ -1913,9 +2223,11 @@
     function resetDemoData() {
       if (!confirm('確定要重置為初始範例資料嗎？目前的紀錄將會被覆蓋。')) return;
       state = createDefaultData();
+      localStorage.removeItem(VERIFIED_PINS_KEY);
       saveState();
-      closeModal();
+      closeModal(true);
       renderAll();
+      ensureIdentityVerified();
       showToast('已重置為範例資料');
     }
 
@@ -1923,6 +2235,7 @@
     parseUrlParams();
     renderAll();
     initFirebaseSync();
+    ensureIdentityVerified();
   </script>
 </body>
 </html>
