@@ -1016,6 +1016,11 @@
               <span id="ratio-preview-${esc(r.id)}" class="text-[11px] text-[var(--muted-foreground)] tabular-nums"></span>
               <input type="number" id="ratio-amt-${esc(r.id)}" value="1" min="0" step="0.1" oninput="updateBillPreview()" class="w-16 px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-right text-xs tabular-nums" />
             </div>
+            <div class="tw-elec-wrap hidden items-center gap-1.5">
+              <span id="tw-preview-${esc(r.id)}" class="text-[11px] text-[var(--muted-foreground)] tabular-nums"></span>
+              <input type="number" id="tw-ac-${esc(r.id)}" value="0" min="0" step="1" oninput="updateBillPreview()" class="w-16 px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-right text-xs tabular-nums" />
+              <span class="tw-ac-unit text-[11px] text-[var(--muted-foreground)]">度</span>
+            </div>
             <input type="number" id="custom-amt-${esc(r.id)}" placeholder="金額" min="0" class="custom-split-input hidden w-24 px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-right text-xs tabular-nums" />
           </div>
         </div>
@@ -1029,7 +1034,7 @@
         <form onsubmit="submitAddBill(event)" class="space-y-3 text-xs">
           <div>
             <label class="block text-[var(--muted-foreground)] mb-1">項目名稱</label>
-            <input id="bill-title" required placeholder="例如：12月電費（含冷氣）、買洗衣精" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]" />
+            <input id="bill-title" required placeholder="例如：11-12月台電電費、買洗衣精" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]" />
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
@@ -1062,11 +1067,46 @@
               <span class="text-[var(--muted-foreground)]">分攤方式與對象</span>
               <select id="bill-split-type" onchange="toggleSplitMode()" class="px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] text-xs">
                 <option value="equal">平均分攤</option>
-                <option value="ratio">按比例／冷氣使用程度</option>
+                <option value="tw_electric">台灣電費（含公電＋冷氣）</option>
+                <option value="ratio">按比例權重分攤</option>
                 <option value="custom">自訂每人金額</option>
               </select>
             </div>
-            <p id="ratio-hint" class="hidden text-[11px] text-[var(--muted-foreground)] mb-1.5">可輸入冷氣度數、時數或倍率（例如 1.5、1、0），系統將依比例自動計算金額。</p>
+
+            <!-- Taiwan Electric Calculator Panel -->
+            <div id="tw-elec-panel" class="hidden p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2.5 mb-2">
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">本戶電費 (NT$)</label>
+                  <input id="tw-home-fee" type="number" min="0" placeholder="3600" oninput="syncTwTotalAmount();updateBillPreview()" class="w-full px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] tabular-nums" />
+                </div>
+                <div>
+                  <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">本戶總度數 (度)</label>
+                  <input id="tw-total-kwh" type="number" min="1" placeholder="900" oninput="updateBillPreview()" class="w-full px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] tabular-nums" />
+                </div>
+                <div>
+                  <label class="block text-[11px] text-[var(--muted-foreground)] mb-0.5">公共電費 (NT$)</label>
+                  <input id="tw-public-fee" type="number" min="0" value="0" oninput="syncTwTotalAmount();updateBillPreview()" class="w-full px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] tabular-nums" />
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+                <label class="flex items-center gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+                  <span>冷氣輸入方式：</span>
+                  <select id="tw-ac-mode" onchange="updateTwAcModeUI();updateBillPreview()" class="px-1.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]">
+                    <option value="kwh">直接填冷氣度數</option>
+                    <option value="hours">填使用小時數（自動換算）</option>
+                  </select>
+                </label>
+                <label id="tw-kwh-per-hr-wrap" class="hidden items-center gap-1 text-[11px] text-[var(--muted-foreground)]">
+                  <span>每小時約</span>
+                  <input id="tw-kwh-per-hr" type="number" step="0.1" min="0.1" value="0.5" oninput="updateBillPreview()" class="w-14 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] text-right tabular-nums" />
+                  <span>度</span>
+                </label>
+              </div>
+              <p id="tw-elec-summary" class="text-[11px] text-[var(--primary)]"></p>
+            </div>
+
+            <p id="ratio-hint" class="hidden text-[11px] text-[var(--muted-foreground)] mb-1.5">可輸入倍率或權重（例如 1.5、1、0），系統將依比例自動計算金額。</p>
             <div class="space-y-1.5">${rmCheckboxes}</div>
             <p id="bill-preview" class="text-[var(--muted-foreground)] mt-1.5"></p>
           </div>
@@ -1078,6 +1118,28 @@
       `);
     }
 
+    function syncTwTotalAmount() {
+      const homeFee = Math.max(0, Number(document.getElementById('tw-home-fee')?.value || 0));
+      const pubFee = Math.max(0, Number(document.getElementById('tw-public-fee')?.value || 0));
+      const amtInput = document.getElementById('bill-amount');
+      if (amtInput && (homeFee > 0 || pubFee > 0)) {
+        amtInput.value = Math.round(homeFee + pubFee);
+      }
+    }
+
+    function updateTwAcModeUI() {
+      const acMode = document.getElementById('tw-ac-mode')?.value;
+      const isHours = acMode === 'hours';
+      const wrap = document.getElementById('tw-kwh-per-hr-wrap');
+      if (wrap) {
+        wrap.classList.toggle('hidden', !isHours);
+        wrap.classList.toggle('flex', isHours);
+      }
+      document.querySelectorAll('.tw-ac-unit').forEach(el => {
+        el.textContent = isHours ? '小時' : '度';
+      });
+    }
+
     function toggleSplitMode() {
       const mode = document.getElementById('bill-split-type').value;
       document.querySelectorAll('.custom-split-input').forEach(inp => {
@@ -1087,8 +1149,77 @@
         el.classList.toggle('hidden', mode !== 'ratio');
         el.classList.toggle('flex', mode === 'ratio');
       });
+      document.querySelectorAll('.tw-elec-wrap').forEach(el => {
+        el.classList.toggle('hidden', mode !== 'tw_electric');
+        el.classList.toggle('flex', mode === 'tw_electric');
+      });
+      document.getElementById('tw-elec-panel')?.classList.toggle('hidden', mode !== 'tw_electric');
       document.getElementById('ratio-hint')?.classList.toggle('hidden', mode !== 'ratio');
+      if (mode === 'tw_electric') {
+        document.getElementById('bill-cat').value = '水電瓦斯';
+        updateTwAcModeUI();
+      }
       updateBillPreview();
+    }
+
+    function computeTwElectricSplits(checkedIds) {
+      const homeFee = Math.max(0, Number(document.getElementById('tw-home-fee')?.value || 0));
+      const totalKwh = Number(document.getElementById('tw-total-kwh')?.value || 0);
+      const pubFee = Math.max(0, Number(document.getElementById('tw-public-fee')?.value || 0));
+      const acMode = document.getElementById('tw-ac-mode')?.value || 'kwh';
+      const kwhPerHr = Math.max(0.05, Number(document.getElementById('tw-kwh-per-hr')?.value || 0.5));
+
+      if (totalKwh <= 0 || (homeFee + pubFee) <= 0 || checkedIds.length === 0) {
+        return { valid: false, splits: {}, unitPrice: 0, totalAcKwh: 0, totalAcFee: 0, sharedFee: 0 };
+      }
+
+      const unitPrice = homeFee / totalKwh;
+      const acKwhMap = {};
+      let totalAcKwh = 0;
+      checkedIds.forEach(id => {
+        const val = Math.max(0, Number(document.getElementById(`tw-ac-${id}`)?.value || 0));
+        const kwh = acMode === 'hours' ? val * kwhPerHr : val;
+        acKwhMap[id] = kwh;
+        totalAcKwh += kwh;
+      });
+
+      const totalAcFee = Math.min(homeFee, totalAcKwh * unitPrice);
+      const sharedFee = Math.max(0, homeFee - totalAcFee) + pubFee;
+      const sharedPerPerson = sharedFee / checkedIds.length;
+      const totalBill = Math.round(homeFee + pubFee);
+
+      const splits = {};
+      const acFeeMap = {};
+      let assigned = 0;
+      const remainders = [];
+      checkedIds.forEach(id => {
+        const acCost = totalAcKwh > 0 ? (acKwhMap[id] / totalAcKwh) * totalAcFee : 0;
+        acFeeMap[id] = Math.round(acCost);
+        const exact = acCost + sharedPerPerson;
+        const floored = Math.floor(exact);
+        splits[id] = floored;
+        assigned += floored;
+        remainders.push({ id, frac: exact - floored });
+      });
+
+      remainders.sort((a, b) => b.frac - a.frac);
+      let rem = totalBill - assigned;
+      for (let i = 0; i < remainders.length && rem > 0; i++, rem--) {
+        splits[remainders[i].id] += 1;
+      }
+
+      return {
+        valid: true,
+        exceedsKwh: totalAcKwh > totalKwh,
+        splits,
+        acFeeMap,
+        sharedPerPerson: Math.round(sharedPerPerson),
+        unitPrice,
+        totalAcKwh,
+        totalAcFee: Math.round(totalAcFee),
+        sharedFee: Math.round(sharedFee),
+        totalBill
+      };
     }
 
     function computeRatioSplits(amount, checkedIds) {
@@ -1141,6 +1272,27 @@
           }
         });
         preview.textContent = totalWeight <= 0 ? '請至少設定一位大於 0 的比例數值' : `總權重：${Number(totalWeight.toFixed(2))}`;
+      } else if (mode === 'tw_electric') {
+        const res = computeTwElectricSplits(checked);
+        const sumEl = document.getElementById('tw-elec-summary');
+        state.roommates.forEach(r => {
+          const el = document.getElementById(`tw-preview-${r.id}`);
+          if (!el) return;
+          if (!res.valid || !checked.includes(r.id)) {
+            el.textContent = '';
+          } else {
+            el.textContent = `冷氣 ${fmtMoney(res.acFeeMap[r.id] || 0)} + 平分 ${fmtMoney(res.sharedPerPerson)} = ${fmtMoney(res.splits[r.id] || 0)}`;
+          }
+        });
+        if (!res.valid) {
+          if (sumEl) sumEl.textContent = '請填入本戶電費與總度數，系統將自動算出每度平均電價。';
+          preview.textContent = '';
+        } else {
+          if (sumEl) {
+            sumEl.textContent = `平均每度 ${res.unitPrice.toFixed(2)} 元｜冷氣合計 ${res.totalAcKwh.toFixed(1)} 度 (${fmtMoney(res.totalAcFee)})｜剩餘＋公電平分每人 ${fmtMoney(res.sharedPerPerson)}` + (res.exceedsKwh ? ' ⚠️ 冷氣度數總和超過本戶總度數！' : '');
+          }
+          preview.textContent = `帳單總額：${fmtMoney(res.totalBill)}`;
+        }
       } else {
         preview.textContent = '';
       }
@@ -1149,7 +1301,7 @@
     function submitAddBill(e) {
       e.preventDefault();
       const title = document.getElementById('bill-title').value.trim();
-      const amount = Math.round(Number(document.getElementById('bill-amount').value));
+      let amount = Math.round(Number(document.getElementById('bill-amount').value));
       const category = document.getElementById('bill-cat').value;
       const payerId = document.getElementById('bill-payer').value;
       const date = document.getElementById('bill-date').value || todayStr(0);
@@ -1169,6 +1321,14 @@
           splits[id] = base + (rem > 0 ? 1 : 0);
           if (rem > 0) rem--;
         });
+      } else if (splitType === 'tw_electric') {
+        const res = computeTwElectricSplits(checked);
+        if (!res.valid) {
+          alert('請先填入有效的「本戶電費」與「本戶總度數」');
+          return;
+        }
+        amount = res.totalBill;
+        splits = res.splits;
       } else if (splitType === 'ratio') {
         const res = computeRatioSplits(amount, checked);
         if (res.totalWeight <= 0) {

@@ -1,0 +1,9 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 僅允許讀寫 households 集合下的房間文件（建議使用難猜測的房間代碼）
+    match /households/{roomId} {
+      allow read, write: if true;
+    }
+  }
+}
